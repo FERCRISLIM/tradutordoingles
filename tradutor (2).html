@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tradutor inglês → português</title>
+<style>
+  :root{--bg:#eef2ef;--panel:#fff;--ink:#1b2b25;--muted:#5d6f67;--line:#cbd6d0;--accent:#1f6f54;--accent-ink:#fff}
+  @media (prefers-color-scheme:dark){:root{--bg:#14201b;--panel:#1c2b25;--ink:#e6efe9;--muted:#9bb0a6;--line:#2f443b;--accent:#4fb08b;--accent-ink:#0d1a14}}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font:17px/1.55 Georgia,"Times New Roman",serif;display:flex;justify-content:center;padding:32px 16px}
+  main{width:100%;max-width:960px}
+  h1{font-size:1.6rem;margin:0 0 4px}
+  p.sub{margin:0 0 20px;color:var(--muted);font-size:.95rem}
+  .bar{display:flex;gap:10px;align-items:center;margin-bottom:14px;flex-wrap:wrap}
+  select,button{font:inherit;font-size:.95rem;padding:8px 12px;border-radius:6px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+  button.go{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);cursor:pointer;font-weight:bold}
+  button:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media (max-width:700px){.grid{grid-template-columns:1fr}}
+  textarea,.out{width:100%;min-height:260px;padding:14px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);font:inherit;resize:vertical;white-space:pre-wrap}
+  .out{color:var(--ink)}
+  .out.empty{color:var(--muted)}
+  #shot{display:block;max-width:100%;max-height:220px;margin:0 0 14px;border:1px solid var(--line);border-radius:8px}
+  #status{margin-top:10px;font-size:.85rem;color:var(--muted);min-height:1.2em}
+</style>
+</head>
+<body>
+<main>
+  <h1>Tradutor</h1>
+  <p class="sub">Escreva ou cole um texto à esquerda. Também dá para colar um print (Ctrl+V): o texto da imagem é lido e traduzido.</p>
+  <img id="shot" alt="Print colado" hidden>
+  <div class="bar">
+    <select id="dir" aria-label="Direção da tradução">
+      <option value="en|pt">Inglês → Português</option>
+      <option value="pt|en">Português → Inglês</option>
+    </select>
+    <button class="go" id="btn">Traduzir</button>
+    <button id="copy">Copiar tradução</button>
+  </div>
+  <div class="grid">
+    <textarea id="src" placeholder="Digite o texto aqui…" aria-label="Texto original"></textarea>
+    <div class="out empty" id="dst" aria-live="polite">A tradução aparece aqui.</div>
+  </div>
+  <div id="status"></div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const src = $('src'), dst = $('dst'), statusEl = $('status');
+let timer, runId = 0;
+
+function chunks(text, max = 450){
+  const parts = text.split(/(?<=[.!?\n])\s+/), out = [];
+  let cur = '';
+  for (const p of parts){
+    if ((cur + ' ' + p).length > max && cur){ out.push(cur); cur = p; }
+    else cur = cur ? cur + ' ' + p : p;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+async function viaBrowser(text, from, to){
+  if (!('Translator' in self)) return null;
+  try{
+    const t = await Translator.create({sourceLanguage: from, targetLanguage: to});
+    return await t.translate(text);
+  }catch(e){ return null; }
+}
+
+async function viaWeb(text, from, to){
+  const pair = from + '|' + (to === 'pt' ? 'pt-BR' : to);
+  const res = [];
+  for (const c of chunks(text)){
+    const r = await fetch('https://api.mymemory.translated.net/get?q=' + encodeURIComponent(c) + '&langpair=' + pair);
+    const j = await r.json();
+    res.push(j.responseData.translatedText);
+  }
+  return res.join(' ');
+}
+
+async function translate(){
+  const text = src.value.trim();
+  const id = ++runId;
+  if (!text){ dst.textContent = 'A tradução aparece aqui.'; dst.classList.add('empty'); statusEl.textContent=''; return; }
+  const [from, to] = $('dir').value.split('|');
+  statusEl.textContent = 'Traduzindo…';
+  try{
+    let result = await viaBrowser(text, from, to);
+    let how = 'tradutor do navegador (offline)';
+    if (result === null){ result = await viaWeb(text, from, to); how = 'serviço MyMemory (precisa de internet)'; }
+    if (id !== runId) return;
+    dst.textContent = result; dst.classList.remove('empty');
+    statusEl.textContent = 'Feito com ' + how + '.';
+  }catch(e){
+    if (id !== runId) return;
+    statusEl.textContent = 'Não foi possível traduzir. Verifique sua conexão com a internet.';
+  }
+}
+
+async function ocr(blob){
+  if (typeof Tesseract === 'undefined'){ statusEl.textContent = 'Leitor de imagem não carregou. Conecte-se à internet e recarregue a página.'; return; }
+  const lang = $('dir').value.split('|')[0] === 'en' ? 'eng' : 'por';
+  const shot = $('shot');
+  shot.src = URL.createObjectURL(blob); shot.hidden = false;
+  statusEl.textContent = 'Lendo a imagem… (na primeira vez baixa o idioma)';
+  try{
+    const { data } = await Tesseract.recognize(blob, lang, {
+      logger: m => { if (m.status === 'recognizing text') statusEl.textContent = 'Lendo a imagem… ' + Math.round(m.progress * 100) + '%'; }
+    });
+    const text = data.text.replace(/\n(?!\n)/g, ' ').trim();
+    if (!text){ statusEl.textContent = 'Não encontrei texto nessa imagem.'; return; }
+    src.value = text;
+    translate();
+  }catch(e){
+    statusEl.textContent = 'Não consegui ler a imagem. Na primeira vez é preciso internet para baixar o idioma.';
+  }
+}
+
+document.addEventListener('paste', e => {
+  const item = [...(e.clipboardData?.items || [])].find(i => i.type.startsWith('image/'));
+  if (item){ e.preventDefault(); ocr(item.getAsFile()); }
+});
+
+$('btn').onclick = translate;
+$('dir').onchange = translate;
+src.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(translate, 700); });
+$('copy').onclick = async () => {
+  try{ await navigator.clipboard.writeText(dst.textContent); statusEl.textContent = 'Tradução copiada.'; }
+  catch(e){ statusEl.textContent = 'Não foi possível copiar. Selecione o texto manualmente.'; }
+};
+</script>
+</body>
+</html>
